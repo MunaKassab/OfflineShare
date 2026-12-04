@@ -15,16 +15,48 @@ class StorageManager(private val context: Context) {
     }
 
     fun saveFolder(uri: Uri) {
+        val preferences =
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+        val oldValue = preferences.getString(FOLDER_URI, null)
+        val oldUri = oldValue?.let { Uri.parse(it) }
+
         context.contentResolver.takePersistableUriPermission(
             uri,
             Intent.FLAG_GRANT_READ_URI_PERMISSION or
                 Intent.FLAG_GRANT_WRITE_URI_PERMISSION
         )
 
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .edit()
+        preferences.edit()
             .putString(FOLDER_URI, uri.toString())
             .apply()
+
+        if (oldUri != null && oldUri != uri) {
+            try {
+                val oldPermission = context.contentResolver
+                    .persistedUriPermissions
+                    .firstOrNull { it.uri == oldUri }
+
+                if (oldPermission != null) {
+                    var flags = 0
+
+                    if (oldPermission.isReadPermission) {
+                        flags = flags or Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    }
+
+                    if (oldPermission.isWritePermission) {
+                        flags = flags or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                    }
+
+                    if (flags != 0) {
+                        context.contentResolver
+                            .releasePersistableUriPermission(oldUri, flags)
+                    }
+                }
+            } catch (_: Exception) {
+                // Keep the newly selected folder even if old permission release fails.
+            }
+        }
     }
 
     fun getFolder(): DocumentFile? {
@@ -61,6 +93,7 @@ class StorageManager(private val context: Context) {
         }
     }
 
+    @Synchronized
     fun createFile(name: String, mimeType: String): DocumentFile? {
 
         val safeName = name.substringAfterLast('/')
@@ -93,6 +126,22 @@ class StorageManager(private val context: Context) {
             context.contentResolver.openOutputStream(uri, "w")
         } catch (e: Exception) {
             null
+        }
+    }
+
+    @Synchronized
+    fun deleteFile(name: String): Boolean {
+        if (name.isBlank() || name == "." || name == ".." ||
+            name.contains("/") || name.contains("\\")
+        ) return false
+
+        val folder = getFolder() ?: return false
+
+        return try {
+            val file = folder.findFile(name) ?: return false
+            file.isFile && file.delete()
+        } catch (_: Exception) {
+            false
         }
     }
 

@@ -116,6 +116,13 @@ progress {
     overflow-wrap: anywhere;
 }
 
+.file-hint {
+    display: block;
+    color: #00d4ff;
+    font-size: 11px;
+    margin-top: 5px;
+}
+
 .file-size {
     display: block;
     color: #a9bdca;

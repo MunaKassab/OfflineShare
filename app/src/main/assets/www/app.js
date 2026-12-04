@@ -1,15 +1,85 @@
-const token = new URLSearchParams(location.search).get("token") || "";
-
 let currentUpload = null;
 let cancelRequested = false;
+let uploadInProgress = false;
+let loadingFiles = false;
+let connecting = false;
 
 function api(url, options = {}) {
-    options.headers = {
-        ...(options.headers || {}),
-        "X-Access-Token": token
-    };
+    return fetch(url, {
+        ...options,
+        credentials: "same-origin"
+    });
+}
 
-    return fetch(url, options);
+async function fetchWithTimeout(url, options = {}, timeoutMs = 8000) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+    try {
+        return await fetch(url, {
+            ...options,
+            credentials: "same-origin",
+            signal: controller.signal
+        });
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
+async function connectToMobile() {
+    if (connecting) return;
+
+    connecting = true;
+
+    const list = document.getElementById("fileList");
+    const button = document.getElementById("connectButton");
+
+    if (button) button.disabled = true;
+
+    const deadline = Date.now() + 120000;
+
+    list.textContent = "Requesting permission from phone...";
+
+    try {
+        const request = await fetchWithTimeout("/auth/request");
+
+        if (!request.ok) throw new Error("Request failed");
+
+        while (Date.now() < deadline) {
+            const response = await fetchWithTimeout("/auth/status");
+
+            if (!response.ok) throw new Error("Approval check failed");
+
+            const result = await response.json();
+
+            if (result.status === "approved") {
+                list.textContent = "Connected to MujjuX.";
+                await loadFiles();
+                return;
+            }
+
+            if (result.status === "denied") {
+                list.textContent = "Access denied by phone owner.";
+                return;
+            }
+
+            list.textContent = "Waiting for phone approval...";
+
+            await new Promise(resolve => setTimeout(resolve, 1500));
+        }
+
+        list.textContent =
+            "Approval timed out. Tap Reconnect to try again.";
+
+    } catch (error) {
+        list.textContent =
+            error.name === "AbortError"
+                ? "Connection timed out. Check Wi-Fi and tap Reconnect."
+                : "Unable to connect. Check phone server and Wi-Fi.";
+    } finally {
+        connecting = false;
+        if (button) button.disabled = false;
+    }
 }
 
 function formatSize(bytes) {
@@ -23,6 +93,8 @@ function formatSize(bytes) {
 }
 
 async function loadFiles() {
+    if (uploadInProgress || loadingFiles) return;
+    loadingFiles = true;
     const list = document.getElementById("fileList");
     list.textContent = "Loading files...";
 
@@ -48,12 +120,44 @@ async function loadFiles() {
             size.className = "file-size";
             size.textContent = formatSize(Number(file.size) || 0);
 
-            info.append(name, size);
+            const hint = document.createElement("small");
+            hint.className = "file-hint";
+            hint.textContent = "Hold 1 sec to delete";
+
+            info.append(name, size, hint);
+
+            info.title = "Press and hold for 800 ms to delete";
+            info.style.userSelect = "none";
+            info.style.webkitUserSelect = "none";
+
+            let holdTimer = null;
+
+            const clearHold = () => {
+                if (holdTimer !== null) {
+                    clearTimeout(holdTimer);
+                    holdTimer = null;
+                }
+            };
+
+            info.addEventListener("pointerdown", () => {
+                clearHold();
+                holdTimer = setTimeout(() => {
+                    holdTimer = null;
+                    deleteFile(file.name);
+                }, 800);
+            });
+
+            ["pointerup", "pointerleave", "pointercancel"]
+                .forEach(eventName =>
+                    info.addEventListener(eventName, clearHold)
+                );
+
+            info.addEventListener("contextmenu", event => {
+                event.preventDefault();
+            });
 
             const download = document.createElement("a");
-            download.href = "/download?name=" +
-                encodeURIComponent(file.name) +
-                "&token=" + encodeURIComponent(token);
+            download.href = "/download?name=" + encodeURIComponent(file.name);
 
             download.textContent = "Download";
 
@@ -69,6 +173,27 @@ async function loadFiles() {
 
     } catch (error) {
         list.textContent = "Unable to connect to mobile server.";
+    }
+}
+
+async function deleteFile(name) {
+    if (uploadInProgress || loadingFiles) return;
+    if (!confirm('Permanently delete "' + name + '"?')) return;
+
+    try {
+        const response = await api(
+            "/delete?name=" + encodeURIComponent(name),
+            { method: "POST" }
+        );
+
+        if (!response.ok) {
+            throw new Error(await response.text() || "Delete failed");
+        }
+
+        alert("File deleted successfully.");
+        await loadFiles();
+    } catch (error) {
+        alert("Delete failed: " + error.message);
     }
 }
 
@@ -97,8 +222,6 @@ function uploadOne(file, index, total) {
         let previousTime = Date.now();
 
         xhr.open("POST", "/upload", true);
-        xhr.setRequestHeader("X-Access-Token", token);
-
         xhr.upload.onprogress = event => {
             if (!event.lengthComputable) return;
 
@@ -132,8 +255,10 @@ function uploadOne(file, index, total) {
                 formatSize(fileProgress) + " / " + formatSize(file.size);
 
             document.getElementById("uploadStatus").textContent =
-                "Uploading " + (index + 1) + "/" + total +
-                ": " + file.name;
+                event.loaded >= event.total
+                    ? "Finishing upload: " + file.name
+                    : "Uploading " + (index + 1) + "/" + total +
+                      ": " + file.name;
         };
 
         xhr.onload = () => {
@@ -163,6 +288,7 @@ function uploadOne(file, index, total) {
 }
 
 async function uploadFiles() {
+    if (uploadInProgress) return;
     const input = document.getElementById("files");
     const files = Array.from(input.files);
 
@@ -178,7 +304,18 @@ async function uploadFiles() {
         return;
     }
 
+    const maxUploadBytes = 10 * 1024 * 1024 * 1024;
+    const oversizedFiles = files.filter(file => file.size > maxUploadBytes);
+
+    if (oversizedFiles.length > 0) {
+        status.textContent =
+            "Upload limit is 10 GB per file. Too large: " +
+            oversizedFiles.map(file => file.name).join(", ");
+        return;
+    }
+
     cancelRequested = false;
+    uploadInProgress = true;
 
     uploadButton.disabled = true;
     cancelButton.disabled = false;
@@ -218,6 +355,7 @@ async function uploadFiles() {
     }
 
     currentUpload = null;
+    uploadInProgress = false;
     uploadButton.disabled = false;
     cancelButton.disabled = true;
 
@@ -231,7 +369,7 @@ async function uploadFiles() {
             ", Failed: " + failed;
     }
 
-    if (successful > 0) {
+    if (successful > 0 || cancelRequested) {
         await loadFiles();
     }
 }
@@ -251,4 +389,4 @@ function cancelUpload() {
 document.getElementById("search")
     .addEventListener("input", filterFiles);
 
-loadFiles();
+connectToMobile();
