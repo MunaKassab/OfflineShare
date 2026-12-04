@@ -9,6 +9,7 @@ import android.os.Handler
 import android.os.Looper
 import android.graphics.Color
 import android.view.View
+import android.util.Log
 import android.widget.ScrollView
 import androidx.documentfile.provider.DocumentFile
 import android.graphics.drawable.GradientDrawable
@@ -74,6 +75,15 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        val oldHandler = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+            try {
+                val file = java.io.File(getExternalFilesDir(null), "mujjux-crash.txt")
+                file.writeText(Log.getStackTraceString(error))
+            } catch (_: Exception) {}
+            oldHandler?.uncaughtException(thread, error)
+        }
         storage = StorageManager(this)
 
         val layout = LinearLayout(this).apply {
