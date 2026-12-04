@@ -3,6 +3,7 @@ package com.offlineshare
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -17,6 +18,7 @@ import android.widget.ImageView
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.app.AlertDialog
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import fi.iki.elonen.NanoHTTPD
 
@@ -28,6 +30,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var folderInfo: TextView
 
     private var server: FileServer? = null
+    private val pendingSharedUris = mutableListOf<Uri>()
     private val approvalHandler = Handler(Looper.getMainLooper())
     private var activeApprovalIp: String? = null
     private lateinit var approvalPoll: Runnable
@@ -39,6 +42,11 @@ class MainActivity : AppCompatActivity() {
                     storage.saveFolder(uri)
                     status.text = "Shared folder selected"
                     status.setTextColor(Color.GREEN)
+                    if (pendingSharedUris.isNotEmpty()) {
+                        val files = pendingSharedUris.toList()
+                        pendingSharedUris.clear()
+                        uploadFilesToFolder(files)
+                    }
                 } catch (e: Exception) {
                     status.text = "Folder permission failed"
                     status.setTextColor(Color.RED)
@@ -47,7 +55,7 @@ class MainActivity : AppCompatActivity() {
         }
 
     private val uploadPicker =
-        registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        registerForActivityResult(ActivityResultContracts.PickMultipleVisualMedia()) { uris ->
             if (uris.isNotEmpty()) {
                 uploadFilesToFolder(uris)
             }
@@ -281,7 +289,11 @@ class MainActivity : AppCompatActivity() {
                 status.text = "●  Please select shared folder first"
                 status.setTextColor(Color.YELLOW)
             } else {
-                uploadPicker.launch(arrayOf("*/*"))
+                uploadPicker.launch(
+                    PickVisualMediaRequest(
+                        ActivityResultContracts.PickVisualMedia.ImageAndVideo
+                    )
+                )
             }
         }
 
@@ -322,6 +334,49 @@ class MainActivity : AppCompatActivity() {
 
         setContentView(layout)
         folderInfo.text = "Shared folder: ${storage.getFolder()?.name ?: "Not selected"}"
+        handleIncomingShare(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingShare(intent)
+    }
+
+    private fun handleIncomingShare(incoming: Intent?) {
+        if (incoming == null) return
+
+        val uris = mutableListOf<Uri>()
+
+        when (incoming.action) {
+            Intent.ACTION_SEND -> {
+                val uri = incoming.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
+                if (uri != null) uris.add(uri)
+            }
+
+            Intent.ACTION_SEND_MULTIPLE -> {
+                val shared = incoming.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)
+                if (shared != null) uris.addAll(shared)
+            }
+        }
+
+        incoming.clipData?.let { clip ->
+            for (i in 0 until clip.itemCount) {
+                clip.getItemAt(i).uri?.let { uris.add(it) }
+            }
+        }
+
+        val files = uris.distinct()
+        if (files.isEmpty()) return
+
+        if (!storage.hasFolder()) {
+            pendingSharedUris.addAll(files)
+            status.text = "Select shared folder to receive shared files"
+            status.setTextColor(Color.YELLOW)
+            return
+        }
+
+        uploadFilesToFolder(files)
     }
 
     private fun uploadFilesToFolder(uris: List<Uri>) {

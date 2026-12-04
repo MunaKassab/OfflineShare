@@ -132,6 +132,20 @@ async function loadFiles() {
 
             let holdTimer = null;
 
+            const deleteButton = document.createElement("button");
+            deleteButton.type = "button";
+            deleteButton.textContent = "Delete";
+            deleteButton.style.display = "none";
+            deleteButton.style.marginLeft = "8px";
+            deleteButton.style.padding = "8px 12px";
+            deleteButton.style.background = "#dc2626";
+            deleteButton.style.color = "#ffffff";
+            deleteButton.style.border = "0";
+            deleteButton.style.borderRadius = "6px";
+            deleteButton.addEventListener("click", () => {
+                deleteFile(file.name);
+            });
+
             const clearHold = () => {
                 if (holdTimer !== null) {
                     clearTimeout(holdTimer);
@@ -143,7 +157,7 @@ async function loadFiles() {
                 clearHold();
                 holdTimer = setTimeout(() => {
                     holdTimer = null;
-                    deleteFile(file.name);
+                    deleteButton.style.display = "inline-block";
                 }, 800);
             });
 
@@ -161,7 +175,7 @@ async function loadFiles() {
 
             download.textContent = "Download";
 
-            item.append(info, download);
+            item.append(info, download, deleteButton);
             list.appendChild(item);
         });
 
