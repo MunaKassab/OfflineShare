@@ -1,0 +1,384 @@
+package com.offlineshare
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
+import android.net.Uri
+import android.provider.OpenableColumns
+import android.view.Gravity
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.ImageView
+import android.widget.TextView
+import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.app.AlertDialog
+import androidx.activity.result.contract.ActivityResultContracts
+import fi.iki.elonen.NanoHTTPD
+
+class MainActivity : AppCompatActivity() {
+
+    private lateinit var storage: StorageManager
+    private lateinit var status: TextView
+    private lateinit var address: TextView
+    private lateinit var folderInfo: TextView
+
+    private var server: FileServer? = null
+
+    private val folderPicker =
+        registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+            if (uri != null) {
+                try {
+                    storage.saveFolder(uri)
+                    status.text = "Shared folder selected"
+                    status.setTextColor(Color.GREEN)
+                } catch (e: Exception) {
+                    status.text = "Folder permission failed"
+                    status.setTextColor(Color.RED)
+                }
+            }
+        }
+
+    private val uploadPicker =
+        registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+            if (uris.isNotEmpty()) {
+                uploadFilesToFolder(uris)
+            }
+        }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        storage = StorageManager(this)
+
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.TOP
+            setPadding(20, 18, 20, 20)
+            setBackgroundColor(Color.rgb(16, 24, 32))
+        }
+
+        fun addView(view: android.view.View, bottom: Int = 12) {
+            layout.addView(view, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = bottom })
+        }
+
+        fun circle(color: Int) = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(color)
+        }
+
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        val logo = ImageView(this).apply {
+            setImageResource(R.drawable.offlineshare_logo)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            layoutParams = LinearLayout.LayoutParams(44, 44)
+        }
+
+        val title = TextView(this).apply {
+            text = "  MujjuX"
+            textSize = 23f
+            setTextColor(Color.WHITE)
+            layoutParams = LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+
+        val settings = TextView(this).apply {
+            text = "⚙"
+            textSize = 27f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            setPadding(12, 4, 4, 4)
+        }
+
+        header.addView(logo)
+        header.addView(title)
+        header.addView(settings)
+        addView(header, 22)
+
+        status = TextView(this).apply {
+            text = "●  Server: Stopped"
+            textSize = 16f
+            setTextColor(Color.RED)
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        val power = TextView(this).apply {
+            text = "⏻"
+            textSize = 29f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            background = circle(Color.rgb(210, 65, 65))
+            layoutParams = LinearLayout.LayoutParams(54, 54)
+        }
+
+        val serverRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        serverRow.addView(status, LinearLayout.LayoutParams(0,
+            LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        serverRow.addView(power)
+        addView(serverRow, 16)
+
+        address = TextView(this).apply {
+            text = "Server stopped"
+            textSize = 15f
+            setTextColor(Color.WHITE)
+            setPadding(0, 5, 0, 5)
+        }
+        addView(address, 4)
+
+        val copyLink = Button(this).apply {
+            text = "COPY LINK"
+            isEnabled = false
+        }
+        addView(copyLink, 14)
+
+        folderInfo = TextView(this).apply {
+            text = "Shared folder: Not selected"
+            textSize = 14f
+            setTextColor(Color.LTGRAY)
+        }
+        addView(folderInfo, 8)
+
+        val choose = Button(this).apply {
+            text = "CHANGE SHARED FOLDER"
+        }
+        addView(choose, 8)
+
+        val upload = Button(this).apply {
+            text = "＋  UPLOAD FILES"
+            textSize = 16f
+        }
+        addView(upload, 0)
+
+        var fullAccessUrl: String? = null
+        val approvalHandler = Handler(Looper.getMainLooper())
+        var activeApprovalIp: String? = null
+
+        lateinit var approvalPoll: Runnable
+
+        fun showApproval(ip: String) {
+            if (activeApprovalIp == ip) return
+            activeApprovalIp = ip
+
+            AlertDialog.Builder(this)
+                .setTitle("MujjuX Connection Request")
+                .setMessage("PC device wants to connect.\n\nIP Address: $ip\n\nAllow access for 1 hour?")
+                .setCancelable(false)
+                .setPositiveButton("ALLOW") { _, _ ->
+                    server?.approveDevice(ip, true)
+                    status.text = "●  PC approved: $ip"
+                    status.setTextColor(Color.GREEN)
+                }
+                .setNegativeButton("DENY") { _, _ ->
+                    server?.approveDevice(ip, false)
+                    status.text = "●  PC request denied"
+                    status.setTextColor(Color.RED)
+                }
+                .setOnDismissListener {
+                    activeApprovalIp = null
+                }
+                .show()
+        }
+
+        approvalPoll = object : Runnable {
+            override fun run() {
+                val currentServer = server
+                if (currentServer != null) {
+                    currentServer.pendingRequests()
+                        .firstOrNull()
+                        ?.let { showApproval(it) }
+
+                    approvalHandler.postDelayed(this, 1200)
+                }
+            }
+        }
+
+        fun startServer() {
+            if (!storage.hasFolder()) {
+                status.text = "●  Select a shared folder first"
+                status.setTextColor(Color.YELLOW)
+                return
+            }
+
+            try {
+                val newServer = FileServer(this, storage)
+                newServer.start(NanoHTTPD.SOCKET_READ_TIMEOUT, false)
+                server = newServer
+
+                val ip = NetworkManager(this).getLocalIp()
+                if (ip != null) {
+                    fullAccessUrl = "http://$ip:8080"
+                    address.text = "PC: http://$ip:8080"
+                    copyLink.isEnabled = true
+                } else {
+                    fullAccessUrl = null
+                    address.text = "IP not detected. Check Wi-Fi."
+                    copyLink.isEnabled = false
+                }
+
+                approvalHandler.removeCallbacks(approvalPoll)
+                approvalHandler.post(approvalPoll)
+                status.text = "●  Server Running"
+                status.setTextColor(Color.rgb(70, 210, 120))
+                power.background = circle(Color.rgb(0, 170, 130))
+            } catch (e: Exception) {
+                status.text = "●  Server failed: ${e.message}"
+                status.setTextColor(Color.RED)
+            }
+        }
+
+        fun stopServer() {
+            approvalHandler.removeCallbacks(approvalPoll)
+            server?.stop()
+            server = null
+            fullAccessUrl = null
+            address.text = "Server stopped"
+            status.text = "●  Server: Stopped"
+            status.setTextColor(Color.RED)
+            power.background = circle(Color.rgb(210, 65, 65))
+            copyLink.isEnabled = false
+        }
+
+        power.setOnClickListener {
+            if (server == null) startServer() else stopServer()
+        }
+
+        copyLink.setOnClickListener {
+            fullAccessUrl?.let { link ->
+                val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                clipboard.setPrimaryClip(ClipData.newPlainText("MujjuX link", link))
+                status.text = "●  Secure link copied"
+                status.setTextColor(Color.GREEN)
+            }
+        }
+
+        choose.setOnClickListener { folderPicker.launch(null) }
+
+        upload.setOnClickListener {
+            if (!storage.hasFolder()) {
+                status.text = "●  Please select shared folder first"
+                status.setTextColor(Color.YELLOW)
+            } else {
+                uploadPicker.launch(arrayOf("*/*"))
+            }
+        }
+
+        settings.setOnClickListener {
+            AlertDialog.Builder(this)
+                .setTitle("Server Settings")
+                .setItems(arrayOf(
+                    "Pause Server",
+                    "Resume Server",
+                    "Restart Server",
+                    "Stop Server"
+                )) { _, which ->
+                    when (which) {
+                        0 -> {
+                            server?.pauseServer()
+                            status.text = "●  Server Paused"
+                            status.setTextColor(Color.YELLOW)
+                        }
+                        1 -> {
+                            server?.resumeServer()
+                            approvalHandler.removeCallbacks(approvalPoll)
+                approvalHandler.post(approvalPoll)
+                status.text = "●  Server Running"
+                            status.setTextColor(Color.GREEN)
+                        }
+                        2 -> {
+                            stopServer()
+                            startServer()
+                        }
+                        3 -> stopServer()
+                    }
+                }
+                .show()
+        }
+
+        setContentView(layout)
+        folderInfo.text = "Shared folder: ${storage.getFolder()?.name ?: "Not selected"}"
+    }
+
+    private fun uploadFilesToFolder(uris: List<Uri>) {
+        status.text = "Uploading ${uris.size} file(s)..."
+        status.setTextColor(Color.YELLOW)
+
+        Thread {
+            var success = 0
+            var failed = 0
+
+            for (uri in uris) {
+                var target: androidx.documentfile.provider.DocumentFile? = null
+
+                try {
+                    val name = getFileName(uri)
+                    val mime = contentResolver.getType(uri)
+                        ?: "application/octet-stream"
+
+                    val createdTarget = storage.createFile(name, mime)
+                        ?: throw Exception("Cannot create destination file")
+                    target = createdTarget
+
+                    contentResolver.openInputStream(uri).use { input ->
+                        if (input == null) {
+                            throw Exception("Cannot read selected file")
+                        }
+
+                        storage.openOutput(createdTarget.uri).use { output ->
+                            if (output == null) {
+                                throw Exception("Cannot write destination file")
+                            }
+
+                            input.copyTo(output, 64 * 1024)
+                        }
+                    }
+
+                    success++
+                } catch (e: Exception) {
+                    target?.delete()
+                    failed++
+                }
+            }
+
+            runOnUiThread {
+                status.text =
+                    "Upload complete: $success successful, $failed failed"
+                status.setTextColor(
+                    if (failed == 0) Color.GREEN else Color.YELLOW
+                )
+            }
+        }.start()
+    }
+
+    private fun getFileName(uri: Uri): String {
+        var name = "MujjuX_${System.currentTimeMillis()}"
+
+        contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+            val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            if (cursor.moveToFirst() && index >= 0) {
+                name = cursor.getString(index) ?: name
+            }
+        }
+
+        return name
+    }
+
+    override fun onDestroy() {
+        approvalHandler.removeCallbacksAndMessages(null)
+        server?.stop()
+        server = null
+        super.onDestroy()
+    }
+}
