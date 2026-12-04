@@ -225,15 +225,21 @@ class MainActivity : AppCompatActivity() {
                 return
             }
 
+            val newServer = FileServer(this, storage)
             try {
-                val newServer = FileServer(this, storage)
                 newServer.start(NanoHTTPD.SOCKET_READ_TIMEOUT, false)
-                server = newServer
 
+                val actualPort = newServer.listeningPort
+                if (actualPort <= 0) {
+                    throw IllegalStateException("Server port unavailable")
+                }
+
+                server = newServer
                 val ip = NetworkManager(this).getLocalIp()
+
                 if (ip != null) {
-                    fullAccessUrl = "http://$ip:8080"
-                    address.text = "PC: http://$ip:8080"
+                    fullAccessUrl = "http://$ip:$actualPort"
+                    address.text = "PC: http://$ip:$actualPort"
                     copyLink.isEnabled = true
                 } else {
                     fullAccessUrl = null
@@ -247,6 +253,14 @@ class MainActivity : AppCompatActivity() {
                 status.setTextColor(Color.rgb(70, 210, 120))
                 power.background = circle(Color.rgb(0, 170, 130))
             } catch (e: Exception) {
+                try {
+                    newServer.stop()
+                } catch (_: Exception) {
+                }
+                server = null
+                fullAccessUrl = null
+                address.text = "Server stopped"
+                copyLink.isEnabled = false
                 status.text = "●  Server failed: ${e.message}"
                 status.setTextColor(Color.RED)
             }

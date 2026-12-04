@@ -67,7 +67,7 @@ class StorageManager(private val context: Context) {
             ).getString(FOLDER_URI, null) ?: return null
 
             DocumentFile.fromTreeUri(context, Uri.parse(value))
-                ?.takeIf { it.exists() && it.isDirectory && it.canRead() && it.canWrite() }
+                ?.takeIf { it.exists() && it.isDirectory && it.canRead() }
 
         } catch (e: Exception) {
             null
@@ -82,6 +82,49 @@ class StorageManager(private val context: Context) {
                 ?: emptyList()
         } catch (e: Exception) {
             emptyList()
+        }
+    }
+
+    fun listSharedFiles(): List<Pair<DocumentFile, String>> {
+        val root = getFolder() ?: return emptyList()
+        val result = mutableListOf<Pair<DocumentFile, String>>()
+
+        fun scan(folder: DocumentFile, parentPath: String) {
+            try {
+                folder.listFiles()
+                    .sortedBy { it.name?.lowercase() ?: "" }
+                    .forEach { item ->
+                        val name = item.name ?: return@forEach
+                        val path = if (parentPath.isEmpty()) name else "$parentPath/$name"
+
+                        if (item.isFile && item.canRead()) {
+                            result.add(item to path)
+                        } else if (item.isDirectory && item.canRead()) {
+                            scan(item, path)
+                        }
+                    }
+            } catch (_: Exception) {
+            }
+        }
+
+        scan(root, "")
+        return result
+    }
+
+    fun findSharedFile(relativePath: String): DocumentFile? {
+        if (relativePath.isBlank() || relativePath.startsWith("/") ||
+            relativePath.contains("\\") ||
+            relativePath.split("/").any { it.isBlank() || it == "." || it == ".." }
+        ) return null
+
+        return try {
+            var current = getFolder() ?: return null
+            for (part in relativePath.split("/")) {
+                current = current.findFile(part) ?: return null
+            }
+            current.takeIf { it.isFile && it.canRead() }
+        } catch (_: Exception) {
+            null
         }
     }
 
@@ -109,6 +152,7 @@ class StorageManager(private val context: Context) {
         }
 
         val folder = getFolder() ?: return null
+        if (!folder.canWrite()) return null
 
         return try {
             if (folder.findFile(safeName) != null) {
@@ -130,15 +174,23 @@ class StorageManager(private val context: Context) {
     }
 
     @Synchronized
-    fun deleteFile(name: String): Boolean {
-        if (name.isBlank() || name == "." || name == ".." ||
-            name.contains("/") || name.contains("\\")
+    fun deleteFile(relativePath: String): Boolean {
+        if (relativePath.isBlank() || relativePath.startsWith("/") ||
+            relativePath.contains("\\") ||
+            relativePath.split("/").any { it.isBlank() || it == "." || it == ".." }
         ) return false
 
-        val folder = getFolder() ?: return false
-
         return try {
-            val file = folder.findFile(name) ?: return false
+            var parent = getFolder() ?: return false
+            val parts = relativePath.split("/")
+
+            for (part in parts.dropLast(1)) {
+                parent = parent.findFile(part)?.takeIf { it.isDirectory }
+                    ?: return false
+            }
+
+            if (!parent.canWrite()) return false
+            val file = parent.findFile(parts.last()) ?: return false
             file.isFile && file.delete()
         } catch (_: Exception) {
             false

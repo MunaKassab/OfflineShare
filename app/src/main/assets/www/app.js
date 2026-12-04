@@ -143,7 +143,7 @@ async function loadFiles() {
             deleteButton.style.border = "0";
             deleteButton.style.borderRadius = "6px";
             deleteButton.addEventListener("click", () => {
-                deleteFile(file.name);
+                deleteFile(file.path || file.name);
             });
 
             const clearHold = () => {
@@ -171,7 +171,7 @@ async function loadFiles() {
             });
 
             const download = document.createElement("a");
-            download.href = "/download?name=" + encodeURIComponent(file.name);
+            download.href = "/download?path=" + encodeURIComponent(file.path || file.name);
 
             download.textContent = "Download";
 
@@ -190,13 +190,13 @@ async function loadFiles() {
     }
 }
 
-async function deleteFile(name) {
+async function deleteFile(path) {
     if (uploadInProgress || loadingFiles) return;
-    if (!confirm('Permanently delete "' + name + '"?')) return;
+    if (!confirm('Permanently delete "' + path + '"?')) return;
 
     try {
         const response = await api(
-            "/delete?name=" + encodeURIComponent(name),
+            "/delete?path=" + encodeURIComponent(path),
             { method: "POST" }
         );
 

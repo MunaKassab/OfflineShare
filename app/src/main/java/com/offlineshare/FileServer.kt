@@ -11,8 +11,9 @@ import java.util.concurrent.ConcurrentHashMap
 
 class FileServer(
     private val context: Context,
-    private val storage: StorageManager
-) : NanoHTTPD("0.0.0.0", 8080) {
+    private val storage: StorageManager,
+    port: Int = 0
+) : NanoHTTPD("0.0.0.0", port) {
 
     private val approvalTime = 60 * 60 * 1000L
     private val maxUploadBytes = 10L * 1024 * 1024 * 1024
@@ -214,10 +215,11 @@ class FileServer(
     private fun listFiles(): Response {
         val array = JSONArray()
 
-        storage.listFiles().forEach { file ->
+        storage.listSharedFiles().forEach { (file, path) ->
             array.put(
                 JSONObject().apply {
                     put("name", file.name ?: "")
+                    put("path", path)
                     put("size", file.length())
                 }
             )
@@ -247,11 +249,11 @@ class FileServer(
     }
 
     private fun downloadFile(session: IHTTPSession): Response {
-        val name = session.parms["name"] ?: return error("Missing name")
+        val path = session.parms["path"] ?: session.parms["name"]
+            ?: return error("Missing path")
 
-        val file = storage.listFiles().firstOrNull {
-            it.name == name
-        } ?: return error("File not found")
+        val file = storage.findSharedFile(path)
+            ?: return error("File not found")
 
         val size = file.length()
         val mime = file.type ?: "application/octet-stream"
@@ -347,9 +349,10 @@ class FileServer(
             return error("POST required")
         }
 
-        val name = session.parms["name"] ?: return error("Missing name")
+        val path = session.parms["path"] ?: session.parms["name"]
+            ?: return error("Missing path")
 
-        return if (storage.deleteFile(name)) {
+        return if (storage.deleteFile(path)) {
             newFixedLengthResponse(
                 Response.Status.OK, MIME_PLAINTEXT, "File deleted"
             )
