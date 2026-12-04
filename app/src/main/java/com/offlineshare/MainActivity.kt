@@ -8,6 +8,9 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.graphics.Color
+import android.view.View
+import android.widget.ScrollView
+import androidx.documentfile.provider.DocumentFile
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.provider.OpenableColumns
@@ -28,6 +31,13 @@ class MainActivity : AppCompatActivity() {
     private lateinit var status: TextView
     private lateinit var address: TextView
     private lateinit var folderInfo: TextView
+    private var folderBrowser: LinearLayout? = null
+    private var folderLocation: TextView? = null
+    private var folderBack: Button? = null
+    private var currentFolder: DocumentFile? = null
+    private var currentFolderPath = ""
+    private var browserRootUri: Uri? = null
+    private val folderNavigation = mutableListOf<Pair<DocumentFile, String>>()
 
     private var server: FileServer? = null
     private val pendingSharedUris = mutableListOf<Uri>()
@@ -40,6 +50,7 @@ class MainActivity : AppCompatActivity() {
             if (uri != null) {
                 try {
                     storage.saveFolder(uri)
+                    resetFolderBrowser()
                     status.text = "Shared folder selected"
                     status.setTextColor(Color.GREEN)
                     if (pendingSharedUris.isNotEmpty()) {
@@ -172,6 +183,41 @@ class MainActivity : AppCompatActivity() {
             textSize = 16f
         }
         addView(upload, 0)
+
+        val browserTitle = TextView(this).apply {
+            text = "SHARED FOLDER CONTENTS"
+            textSize = 17f
+            setTextColor(Color.WHITE)
+            setPadding(0, 18, 0, 8)
+        }
+        addView(browserTitle, 4)
+
+        folderBack = Button(this).apply {
+            text = "← BACK"
+            visibility = View.GONE
+            setOnClickListener {
+                if (folderNavigation.isNotEmpty()) {
+                    val previous = folderNavigation.removeAt(folderNavigation.lastIndex)
+                    currentFolder = previous.first
+                    currentFolderPath = previous.second
+                    refreshFolderBrowser()
+                }
+            }
+        }
+        addView(folderBack!!, 4)
+
+        folderLocation = TextView(this).apply {
+            textSize = 13f
+            setTextColor(Color.LTGRAY)
+            setPadding(0, 4, 0, 10)
+        }
+        addView(folderLocation!!, 4)
+
+        folderBrowser = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        addView(folderBrowser!!, 12)
+        refreshFolderBrowser()
 
         var fullAccessUrl: String? = null
 
@@ -346,8 +392,13 @@ class MainActivity : AppCompatActivity() {
                 .show()
         }
 
-        setContentView(layout)
+        val pageScroll = ScrollView(this).apply {
+            isFillViewport = true
+            addView(layout)
+        }
+        setContentView(pageScroll)
         folderInfo.text = "Shared folder: ${storage.getFolder()?.name ?: "Not selected"}"
+        refreshFolderBrowser()
         handleIncomingShare(intent)
     }
 
@@ -355,6 +406,137 @@ class MainActivity : AppCompatActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         handleIncomingShare(intent)
+    }
+
+
+    private fun resetFolderBrowser() {
+        currentFolder = storage.getFolder()
+        currentFolderPath = ""
+        browserRootUri = currentFolder?.uri
+        folderNavigation.clear()
+        refreshFolderBrowser()
+    }
+
+    private fun refreshFolderBrowser() {
+        val root = storage.getFolder()
+        val browser = folderBrowser ?: return
+
+        if (root == null) {
+            browser.removeAllViews()
+            folderLocation?.text = "Select a shared folder to browse its contents"
+            folderBack?.visibility = View.GONE
+            return
+        }
+
+        if (browserRootUri != root.uri) {
+            browserRootUri = root.uri
+            currentFolder = root
+            currentFolderPath = ""
+            folderNavigation.clear()
+        }
+
+        val folder = currentFolder ?: root
+        folderLocation?.text =
+            if (currentFolderPath.isBlank()) root.name ?: "Shared folder"
+            else "${root.name ?: "Shared folder"} / $currentFolderPath"
+
+        folderBack?.visibility =
+            if (folderNavigation.isEmpty()) View.GONE else View.VISIBLE
+
+        browser.removeAllViews()
+
+        val items = try {
+            folder.listFiles().sortedWith(
+                compareBy<DocumentFile> { !it.isDirectory }
+                    .thenBy { it.name?.lowercase() ?: "" }
+            )
+        } catch (_: Exception) {
+            emptyList()
+        }
+
+        if (items.isEmpty()) {
+            browser.addView(TextView(this).apply {
+                text = "This folder is empty"
+                textSize = 14f
+                setTextColor(Color.LTGRAY)
+                setPadding(8, 18, 8, 18)
+            })
+            return
+        }
+
+        items.forEach { item ->
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = android.view.Gravity.CENTER_VERTICAL
+                setPadding(8, 10, 8, 10)
+                setBackgroundColor(Color.rgb(25, 35, 45))
+            }
+
+            val symbol = TextView(this).apply {
+                text = when {
+                    item.isDirectory -> "📁"
+                    item.type?.startsWith("image/") == true -> "🖼️"
+                    item.type?.startsWith("video/") == true -> "🎬"
+                    item.type?.startsWith("audio/") == true -> "🎵"
+                    else -> "📄"
+                }
+                textSize = 27f
+                gravity = android.view.Gravity.CENTER
+            }
+            row.addView(symbol, LinearLayout.LayoutParams(52, 48))
+
+            val details = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(8, 0, 4, 0)
+            }
+
+            details.addView(TextView(this).apply {
+                text = item.name ?: "Unnamed"
+                textSize = 14f
+                setTextColor(Color.WHITE)
+            })
+
+            details.addView(TextView(this).apply {
+                text = if (item.isDirectory) "Folder"
+                    else "${item.type ?: "File"} • ${android.text.format.Formatter.formatShortFileSize(this@MainActivity, item.length())}"
+                textSize = 11f
+                setTextColor(Color.LTGRAY)
+            })
+
+            row.addView(details, LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f
+            ))
+
+            row.setOnClickListener {
+                if (item.isDirectory) {
+                    folderNavigation.add(currentFolder!! to currentFolderPath)
+                    currentFolder = item
+                    currentFolderPath =
+                        if (currentFolderPath.isBlank()) item.name ?: ""
+                        else "$currentFolderPath/${item.name ?: ""}"
+                    refreshFolderBrowser()
+                } else if (item.isFile) {
+                    try {
+                        val open = Intent(Intent.ACTION_VIEW).apply {
+                            setDataAndType(item.uri, item.type ?: "*/*")
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        startActivity(Intent.createChooser(open, "Open file"))
+                    } catch (_: Exception) {
+                        status.text = "No app available to open this file"
+                        status.setTextColor(Color.YELLOW)
+                    }
+                }
+            }
+
+            val params = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = 5
+            }
+            browser.addView(row, params)
+        }
     }
 
     private fun handleIncomingShare(incoming: Intent?) {
