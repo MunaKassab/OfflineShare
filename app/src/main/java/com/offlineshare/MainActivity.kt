@@ -228,7 +228,6 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
         }
         addView(folderBrowser!!, 12)
-        refreshFolderBrowser()
 
         var fullAccessUrl: String? = null
 
