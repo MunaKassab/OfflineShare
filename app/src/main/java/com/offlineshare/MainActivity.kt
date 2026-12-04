@@ -79,11 +79,12 @@ class MainActivity : AppCompatActivity() {
         val oldHandler = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, error ->
             try {
-                val file = java.io.File(getExternalFilesDir(null), "mujjux-crash.txt")
+                val file = java.io.File(filesDir, "mujjux-crash.txt")
                 file.writeText(Log.getStackTraceString(error))
             } catch (_: Exception) {}
             oldHandler?.uncaughtException(thread, error)
         }
+
         storage = StorageManager(this)
 
         val layout = LinearLayout(this).apply {
@@ -406,7 +407,25 @@ class MainActivity : AppCompatActivity() {
             isFillViewport = true
             addView(layout)
         }
+
         setContentView(pageScroll)
+
+        val crashFile = java.io.File(filesDir, "mujjux-crash.txt")
+        if (crashFile.exists()) {
+            val crashText = runCatching { crashFile.readText() }
+                .getOrDefault("Unable to read crash log")
+
+            AlertDialog.Builder(this)
+                .setTitle("Previous Crash Log")
+                .setMessage(crashText.take(6000))
+                .setPositiveButton("COPY") { _, _ ->
+                    val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    clipboard.setPrimaryClip(ClipData.newPlainText("Crash Log", crashText))
+                }
+                .setNegativeButton("CLOSE", null)
+                .show()
+        }
+
         folderInfo.text = "Shared folder: ${storage.getFolder()?.name ?: "Not selected"}"
         refreshFolderBrowser()
         handleIncomingShare(intent)
