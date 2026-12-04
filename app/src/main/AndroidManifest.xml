@@ -8,6 +8,8 @@
     <application
         android:allowBackup="false"
         android:label="OfflineShare"
+        android:icon="@drawable/offlineshare_logo"
+        android:roundIcon="@drawable/offlineshare_logo"
         android:theme="@style/AppTheme"
         android:usesCleartextTraffic="true">
 

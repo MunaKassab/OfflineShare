@@ -1,10 +1,16 @@
 package com.offlineshare
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.os.Bundle
 import android.graphics.Color
+import android.net.Uri
+import android.provider.OpenableColumns
 import android.view.Gravity
 import android.widget.Button
 import android.widget.LinearLayout
+import android.widget.ImageView
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.activity.result.contract.ActivityResultContracts
@@ -32,6 +38,13 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+    private val uploadPicker =
+        registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+            if (uris.isNotEmpty()) {
+                uploadFilesToFolder(uris)
+            }
+        }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
@@ -48,6 +61,13 @@ class MainActivity : AppCompatActivity() {
             return Button(this).apply {
                 text = label
             }
+        }
+
+        val logo = ImageView(this).apply {
+            setImageResource(R.drawable.offlineshare_logo)
+            adjustViewBounds = true
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            layoutParams = LinearLayout.LayoutParams(150, 150)
         }
 
         val title = TextView(this).apply {
@@ -81,10 +101,24 @@ class MainActivity : AppCompatActivity() {
         }
 
         val choose = makeButton("SELECT SHARED FOLDER")
+        val upload = makeButton("UPLOAD FILES")
         val start = makeButton("START SERVER")
         val pause = makeButton("PAUSE SERVER")
         val resume = makeButton("RESUME SERVER")
         val stop = makeButton("STOP SERVER")
+        val copyLink = makeButton("COPY LINK")
+        var fullAccessUrl: String? = null
+        copyLink.isEnabled = false
+
+        copyLink.setOnClickListener {
+            val link = fullAccessUrl
+            if (link != null) {
+                val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                clipboard.setPrimaryClip(ClipData.newPlainText("OfflineShare link", link))
+                status.text = "Secure link copied"
+                status.setTextColor(Color.GREEN)
+            }
+        }
 
         pause.isEnabled = false
         resume.isEnabled = false
@@ -92,6 +126,15 @@ class MainActivity : AppCompatActivity() {
 
         choose.setOnClickListener {
             folderPicker.launch(null)
+        }
+
+        upload.setOnClickListener {
+            if (!storage.hasFolder()) {
+                status.text = "Please select shared folder first"
+                status.setTextColor(Color.YELLOW)
+            } else {
+                uploadPicker.launch(arrayOf("*/*"))
+            }
         }
 
         start.setOnClickListener {
@@ -109,11 +152,13 @@ class MainActivity : AppCompatActivity() {
                 val ip = NetworkManager(this).getLocalIp()
 
                 if (ip != null) {
-                    address.text =
-                        "Open on PC:\nhttp://$ip:8080/?token=${newServer.accessToken()}"
+                    fullAccessUrl = "http://$ip:8080/?token=${newServer.accessToken()}"
+                    address.text = "PC: http://$ip:8080"
+                    copyLink.isEnabled = true
                 } else {
-                    address.text =
-                        "Server started on port 8080\nConnect PC to phone hotspot"
+                    fullAccessUrl = null
+                    address.text = "IP not detected. Check Wi-Fi connection."
+                    copyLink.isEnabled = false
                 }
 
                 status.text = "Server: Running"
@@ -152,6 +197,8 @@ class MainActivity : AppCompatActivity() {
             status.text = "Server: Stopped"
             status.setTextColor(Color.RED)
             address.text = "Server stopped"
+            fullAccessUrl = null
+            copyLink.isEnabled = false
 
             start.isEnabled = true
             pause.isEnabled = false
@@ -159,17 +206,82 @@ class MainActivity : AppCompatActivity() {
             stop.isEnabled = false
         }
 
+        layout.addView(logo)
         layout.addView(title)
         layout.addView(subtitle)
         layout.addView(status)
         layout.addView(address)
+        layout.addView(copyLink)
         layout.addView(choose)
+        layout.addView(upload)
         layout.addView(start)
         layout.addView(pause)
         layout.addView(resume)
         layout.addView(stop)
 
         setContentView(layout)
+    }
+
+    private fun uploadFilesToFolder(uris: List<Uri>) {
+        status.text = "Uploading ${uris.size} file(s)..."
+        status.setTextColor(Color.YELLOW)
+
+        Thread {
+            var success = 0
+            var failed = 0
+
+            for (uri in uris) {
+                try {
+                    val name = getFileName(uri)
+                    val mime = contentResolver.getType(uri)
+                        ?: "application/octet-stream"
+
+                    val target = storage.createFile(name, mime)
+                        ?: throw Exception("Cannot create destination file")
+
+                    val input = contentResolver.openInputStream(uri)
+                        ?: throw Exception("Cannot read selected file")
+
+                    val output = storage.openOutput(target.uri)
+                        ?: throw Exception("Cannot write destination file")
+
+                    try {
+                        input.use { source ->
+                            output.use { destination ->
+                                source.copyTo(destination, 64 * 1024)
+                            }
+                        }
+                        success++
+                    } catch (e: Exception) {
+                        target.delete()
+                        throw e
+                    }
+
+                } catch (e: Exception) {
+                    failed++
+                }
+            }
+
+            runOnUiThread {
+                status.text = "Upload complete: $success successful, $failed failed"
+                status.setTextColor(
+                    if (failed == 0) Color.GREEN else Color.YELLOW
+                )
+            }
+        }.start()
+    }
+
+    private fun getFileName(uri: Uri): String {
+        var name = "OfflineShare_${System.currentTimeMillis()}"
+
+        contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+            val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            if (cursor.moveToFirst() && index >= 0) {
+                name = cursor.getString(index) ?: name
+            }
+        }
+
+        return name
     }
 
     override fun onDestroy() {
