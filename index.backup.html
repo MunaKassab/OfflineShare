@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MujjuX</title>
+<link id="app-style" rel="stylesheet">
+<script>
+const accessToken = new URLSearchParams(location.search).get("token") || "";
+document.getElementById("app-style").href =
+    "/style.css?token=" + encodeURIComponent(accessToken);
+</script>
+</head>
+<body>
+
+<header>
+    <h1>MujjuX</h1>
+    <p>Fast. Private. No Internet Required.</p>
+</header>
+
+<main>
+    <section class="toolbar">
+        <input type="search" id="search" placeholder="Search files...">
+        <button onclick="loadFiles()">Refresh</button>
+    </section>
+
+    <section class="upload">
+        <h2>Upload to Mobile</h2>
+
+        <input type="file" id="files" multiple>
+
+        <div class="upload-actions">
+            <button id="uploadButton" onclick="uploadFiles()">Upload Files</button>
+            <button id="cancelButton" onclick="cancelUpload()" disabled>Cancel</button>
+        </div>
+
+        <div id="progressContainer" hidden>
+            <div class="progress-info">
+                <span id="progressPercent">0%</span>
+                <span id="progressSize">0 MB / 0 MB</span>
+            </div>
+
+            <progress id="uploadProgress" value="0" max="100"></progress>
+
+            <p id="uploadSpeed">Speed: 0 MB/s</p>
+        </div>
+
+        <p id="uploadStatus">Select files to begin.</p>
+    </section>
+
+    <section>
+        <h2>Mobile Shared Files</h2>
+        <div id="fileList">Connecting to mobile...</div>
+    </section>
+</main>
+
+<script>
+const appScript = document.createElement("script");
+appScript.src = "/app.js?token=" + encodeURIComponent(accessToken);
+document.body.appendChild(appScript);
+</script>
+
+</body>
+</html>
